@@ -253,21 +253,34 @@ func (t *Tunnel) handle(ctx context.Context, local net.Conn) {
 	defer local.Close()
 	defer remote.Close()
 
-	var up, down atomic.Int64
-	done := make(chan struct{}, 2)
+	type copyResult struct {
+		n   int64
+		err error
+	}
+	upCh := make(chan copyResult, 1)
+	downCh := make(chan copyResult, 1)
 	go func() {
-		up.Store(copyAndHalfClose(remote, local))
-		done <- struct{}{}
+		n, err := copyAndHalfClose(remote, local)
+		upCh <- copyResult{n, err}
 	}()
 	go func() {
-		down.Store(copyAndHalfClose(local, remote))
-		done <- struct{}{}
+		n, err := copyAndHalfClose(local, remote)
+		downCh <- copyResult{n, err}
 	}()
-	<-done
-	<-done
+	up, down := <-upCh, <-downCh
 
-	ev.BytesUp = up.Load()
-	ev.BytesDown = down.Load()
+	ev.BytesUp = up.n
+	ev.BytesDown = down.n
+	// A read or write failure mid-stream is worth an audit record, but closing
+	// the tunnel or cancelling Serve also tears the connections down and is
+	// not a failure of this connection.
+	if !t.isClosed() && ctx.Err() == nil {
+		if up.err != nil {
+			ev.Err = up.err
+		} else {
+			ev.Err = down.err
+		}
+	}
 	ev.Duration = time.Since(start)
 	t.conns.Add(1)
 	t.bytesUp.Add(ev.BytesUp)
@@ -317,14 +330,14 @@ func (t *Tunnel) emit(ev Event) {
 // Half-closing rather than closing lets the other direction finish normally:
 // a client that sends a request and shuts down its write side still gets the
 // response.
-func copyAndHalfClose(dst, src net.Conn) int64 {
-	n, _ := io.Copy(dst, src)
+func copyAndHalfClose(dst, src net.Conn) (int64, error) {
+	n, err := io.Copy(dst, src)
 	if cw, ok := dst.(interface{ CloseWrite() error }); ok {
 		_ = cw.CloseWrite()
 	} else {
 		_ = dst.Close()
 	}
-	return n
+	return n, err
 }
 
 func addrString(a net.Addr) string {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -243,5 +244,119 @@ func TestCloseIsIdempotent(t *testing.T) {
 	}
 	if err := tun.Close(); err != nil {
 		t.Fatalf("second Close: %v", err)
+	}
+}
+
+// errorConn fails every read and write, which exercises the copy error path
+// without a real socket.
+type errorConn struct{ err error }
+
+func (c *errorConn) Read([]byte) (int, error)         { return 0, c.err }
+func (c *errorConn) Write([]byte) (int, error)        { return 0, c.err }
+func (c *errorConn) Close() error                     { return nil }
+func (c *errorConn) LocalAddr() net.Addr              { return testAddr("local") }
+func (c *errorConn) RemoteAddr() net.Addr             { return testAddr("peer") }
+func (c *errorConn) SetDeadline(time.Time) error      { return nil }
+func (c *errorConn) SetReadDeadline(time.Time) error  { return nil }
+func (c *errorConn) SetWriteDeadline(time.Time) error { return nil }
+
+type testAddr string
+
+func (a testAddr) Network() string { return "tcp" }
+func (a testAddr) String() string  { return string(a) }
+
+// oneConnListener hands out one connection, then blocks until Close.
+type oneConnListener struct {
+	conn net.Conn
+	once sync.Once
+	done chan struct{}
+}
+
+func (l *oneConnListener) Accept() (net.Conn, error) {
+	var c net.Conn
+	l.once.Do(func() { c = l.conn })
+	if c != nil {
+		return c, nil
+	}
+	<-l.done
+	return nil, net.ErrClosed
+}
+
+func (l *oneConnListener) Close() error   { close(l.done); return nil }
+func (l *oneConnListener) Addr() net.Addr { return testAddr("127.0.0.1:1234") }
+
+func TestCopyErrorIsReported(t *testing.T) {
+	ln := &oneConnListener{conn: &errorConn{err: errors.New("read failed")}, done: make(chan struct{})}
+	events := make(chan Event, 1)
+	tun, err := Wrap(ln, Options{
+		Listen:      "127.0.0.1:1234",
+		Destination: "127.0.0.1:5432",
+		Dialer: dialFunc(func(ctx context.Context, addr string) (net.Conn, error) {
+			return &errorConn{err: errors.New("read failed")}, nil
+		}),
+		OnConnection: func(ev Event) { events <- ev },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = tun.Serve(ctx) }()
+	defer tun.Close()
+
+	select {
+	case ev := <-events:
+		if ev.Err == nil || !strings.Contains(ev.Err.Error(), "read failed") {
+			t.Fatalf("event error = %v, want the copy failure", ev.Err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event emitted")
+	}
+}
+
+func TestTunnelCloseDoesNotReportACopyFailure(t *testing.T) {
+	client, local := net.Pipe()
+	remote, tunnelRemote := net.Pipe()
+	defer client.Close()
+	defer tunnelRemote.Close()
+
+	ln := &oneConnListener{conn: local, done: make(chan struct{})}
+	events := make(chan Event, 1)
+	tun, err := Wrap(ln, Options{
+		Listen:      "127.0.0.1:1234",
+		Destination: "127.0.0.1:5432",
+		Dialer: dialFunc(func(ctx context.Context, addr string) (net.Conn, error) {
+			return remote, nil
+		}),
+		OnConnection: func(ev Event) { events <- ev },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tun.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = tun.Serve(ctx) }()
+
+	// Wait until the copies are running before closing, so the connection is
+	// already tracked and Close is what tears it down.
+	if _, err := client.Write([]byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	_ = tunnelRemote.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := io.ReadFull(tunnelRemote, make([]byte, 1)); err != nil {
+		t.Fatalf("the forward did not carry the byte: %v", err)
+	}
+
+	if err := tun.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ev := <-events:
+		if ev.Err != nil {
+			t.Fatalf("closing the tunnel reported a failure: %v", ev.Err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no event emitted")
 	}
 }
