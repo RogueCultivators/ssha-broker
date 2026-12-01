@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"ssha/internal/audit"
 	"ssha/internal/config"
 	"ssha/internal/policy"
 	"ssha/internal/sshx"
@@ -295,5 +296,79 @@ func TestRevealRestoresTheSelfTest(t *testing.T) {
 	}
 	if strings.Contains(res.Error, "<host>") {
 		t.Errorf("--reveal should disable redaction: %s", res.Error)
+	}
+}
+
+func TestAuditQueryRedactsForwardAddresses(t *testing.T) {
+	cfg := `
+hosts:
+  - name: hidden
+    addr: 10.0.0.10
+    user: deploy
+    auth: {type: key, key_path: /tmp/key}
+    policy:
+      mode: allow
+      disclosure: alias
+      redact_output: true
+`
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "ssha.yaml")
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenWithOptions(cfgPath, Options{AuditPath: filepath.Join(dir, "audit.jsonl")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = b.Close() })
+
+	b.record(&audit.Record{
+		Type:     audit.TypeForward,
+		Host:     "hidden",
+		Command:  "10.0.0.10 run",
+		Decision: audit.DecisionAllowed,
+		Forward: &audit.ForwardInfo{
+			Kind:        audit.ForwardConnection,
+			Listen:      "127.0.0.1:1234",
+			Destination: "10.0.0.10:5432",
+			Peer:        "10.0.0.10:5555",
+		},
+	})
+
+	recs, err := b.AuditQuery(audit.Filter{Type: audit.TypeForward}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("got %d records, want 1", len(recs))
+	}
+	r := recs[0]
+	if r.Command != "<host> run" {
+		t.Errorf("Command = %q, want it redacted", r.Command)
+	}
+	if r.Forward == nil {
+		t.Fatal("the forward detail is missing")
+	}
+	if r.Forward.Destination != "<host>:5432" {
+		t.Errorf("Forward.Destination = %q, want <host>:5432", r.Forward.Destination)
+	}
+	if r.Forward.Peer != "<host>:5555" {
+		t.Errorf("Forward.Peer = %q, want <host>:5555", r.Forward.Peer)
+	}
+	if r.Forward.Listen != "127.0.0.1:1234" {
+		t.Errorf("Forward.Listen = %q, want it untouched", r.Forward.Listen)
+	}
+
+	// Redaction is applied to the caller's copy only; the log still verifies
+	// and still holds the original addresses for forensics.
+	if n, err := b.AuditVerify(); err != nil || n != 1 {
+		t.Fatalf("AuditVerify = %d, %v; want 1, nil", n, err)
+	}
+	raw, err := audit.Query(b.AuditPath(), audit.Filter{Type: audit.TypeForward}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw[0].Forward.Destination != "10.0.0.10:5432" {
+		t.Errorf("the log holds %q, want the original destination", raw[0].Forward.Destination)
 	}
 }

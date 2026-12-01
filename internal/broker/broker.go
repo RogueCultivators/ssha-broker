@@ -768,6 +768,14 @@ func (b *Broker) AuditQuery(f audit.Filter, limit int) ([]audit.Record, error) {
 		r.Reason = red.apply(r.Reason)
 		r.Stdout = red.apply(r.Stdout)
 		r.Stderr = red.apply(r.Stderr)
+		if r.Forward != nil {
+			// Scrub a copy so the raw query result stays intact.
+			fw := *r.Forward
+			fw.Listen = red.apply(fw.Listen)
+			fw.Destination = red.apply(fw.Destination)
+			fw.Peer = red.apply(fw.Peer)
+			r.Forward = &fw
+		}
 	}
 	return out, nil
 }
