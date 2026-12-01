@@ -147,18 +147,11 @@ func (s *scoped) PolicyCheck(host, command string) (policy.Decision, error) {
 }
 
 func (s *scoped) AuditQuery(f audit.Filter, limit int) ([]audit.Record, error) {
-	// A scoped token may only read audit records for hosts it can reach.
-	records, err := s.base.AuditQuery(f, limit)
-	if err != nil {
-		return nil, err
-	}
-	out := records[:0]
-	for _, r := range records {
-		if s.allows(r.Host) {
-			out = append(out, r)
-		}
-	}
-	return out, nil
+	// A scoped token may only read audit records for hosts it can reach. Push
+	// the check into the query so the limit counts visible records, not the
+	// last limit records of the whole log.
+	f.AllowedHosts = s.allows
+	return s.base.AuditQuery(f, limit)
 }
 
 func (s *scoped) AuditPath() string { return s.base.AuditPath() }

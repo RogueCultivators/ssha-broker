@@ -331,6 +331,9 @@ type Filter struct {
 	Failed bool
 	// ExitCode, when set, keeps records with exactly that exit code.
 	ExitCode *int
+	// AllowedHosts, when set, rejects records whose host it does not accept.
+	// The MCP token scope uses it so that a limit counts only visible records.
+	AllowedHosts func(host string) bool
 }
 
 // matchesQuery is a substring search rather than a regular expression on
@@ -351,6 +354,9 @@ func (f Filter) match(r *Record) bool {
 		return false
 	}
 	if f.Host != "" && r.Host != f.Host {
+		return false
+	}
+	if f.AllowedHosts != nil && !f.AllowedHosts(r.Host) {
 		return false
 	}
 	if f.Type != "" && r.Type != f.Type {
