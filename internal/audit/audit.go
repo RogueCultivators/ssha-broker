@@ -395,7 +395,15 @@ func Query(path string, f Filter, limit int) ([]Record, error) {
 	sc := bufio.NewScanner(file)
 	sc.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
 
+	// A limit is applied while scanning, not after collecting every match: a
+	// long-lived log must not be fully materialized to return its last N
+	// records. The ring keeps memory at O(limit) records.
 	var out []Record
+	var ring []Record
+	start, kept := 0, 0
+	if limit > 0 {
+		ring = make([]Record, limit)
+	}
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
@@ -408,13 +416,30 @@ func Query(path string, f Filter, limit int) ([]Record, error) {
 		if !f.match(&r) {
 			continue
 		}
-		out = append(out, r)
+		if limit <= 0 {
+			out = append(out, r)
+			continue
+		}
+		if kept < limit {
+			ring[kept] = r
+			kept++
+			continue
+		}
+		ring[start] = r
+		start = (start + 1) % limit
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	if limit > 0 && len(out) > limit {
-		out = out[len(out)-limit:]
+	if limit <= 0 {
+		return out, nil
+	}
+	if kept == 0 {
+		return nil, nil
+	}
+	out = make([]Record, 0, kept)
+	for i := range kept {
+		out = append(out, ring[(start+i)%limit])
 	}
 	return out, nil
 }

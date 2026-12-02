@@ -3,6 +3,7 @@ package audit
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -211,6 +212,33 @@ func TestQueryFiltersAndLimits(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestQueryLimitDoesNotRetainTheWholeLog(t *testing.T) {
+	l, path := tempLog(t)
+	for i := range 50 {
+		appendExec(t, l, "h", fmt.Sprintf("cmd-%02d", i))
+	}
+
+	got, err := Query(path, Filter{}, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"cmd-47", "cmd-48", "cmd-49"}
+	if len(got) != len(want) {
+		t.Fatalf("got %d records, want %d", len(got), len(want))
+	}
+	for i, cmd := range want {
+		if got[i].Command != cmd {
+			t.Fatalf("got[%d].Command = %q, want %q", i, got[i].Command, cmd)
+		}
+	}
+	// The returned slice must own only the records it returns: if it keeps the
+	// backing array of every match, one query pins the whole log's output in
+	// memory.
+	if cap(got) > len(want) {
+		t.Errorf("cap = %d, want at most %d: the query retains records it does not return", cap(got), len(want))
 	}
 }
 
