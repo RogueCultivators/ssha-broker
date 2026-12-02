@@ -1760,6 +1760,8 @@ $("agent-copy").addEventListener("click", async (e) => {
 // ---------------------------------------------------------------------------
 
 let auditByID = new Map();
+let auditDetail = null;
+let auditDetailGen = 0;
 let auditCat = { kind: "all", value: "" };
 let auditLimit = 200;
 let auditSelected = "";
@@ -1887,7 +1889,7 @@ function renderAuditList(records, meta) {
   auditNote(`${scope} ${records.length} 条` + (meta.maybe_more ? "，后面还有" : "") + (total ? `，日志共 ${total} 条` : ""), false);
 }
 
-function renderAuditDetail(x) {
+function renderAuditDetail(x, loading = false) {
   const el = $("a-detail");
   if (!x) {
     el.innerHTML = `<p class="empty">选一条记录，在这里看命令和输出。</p>`;
@@ -1929,7 +1931,9 @@ function renderAuditDetail(x) {
     </div>
     ${x.reason ? `<p class="reason">${esc(x.reason)}</p>` : ""}
     <dl class="audit-facts">${facts.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
-    ${output || (x.decision === "allowed" ? `<p class="empty">这条没有保存输出。</p>` : "")}
+    ${output || (loading
+      ? `<p class="empty">读取输出…</p>`
+      : x.decision === "allowed" ? `<p class="empty">这条没有保存输出。</p>` : "")}
     <div class="row" style="margin-top:12px">
       <button type="button" data-copy-json="${esc(x.id)}">复制这条 JSON</button>
     </div>`;
@@ -1954,10 +1958,31 @@ async function loadAudit() {
     if (auditSelected && !auditByID.has(auditSelected)) auditSelected = "";
     if (!auditSelected && records[0]) auditSelected = records[0].id;
     renderAuditList(records, list);
-    renderAuditDetail(auditSelected ? auditByID.get(auditSelected) : null);
+    loadAuditDetail(auditSelected);
   } catch (err) {
     if (gen !== auditGen) return;
     $("a-out").innerHTML = "";
+    auditNote(String(err.message || err), true);
+  }
+}
+
+async function loadAuditDetail(id) {
+  const gen = ++auditDetailGen;
+  auditDetail = null;
+  if (!id) {
+    renderAuditDetail(null);
+    return;
+  }
+  const meta = auditByID.get(id) || null;
+  renderAuditDetail(meta, true);
+  try {
+    const full = await api("/api/audit/record?id=" + encodeURIComponent(id));
+    if (gen !== auditDetailGen || auditSelected !== id) return;
+    auditDetail = full;
+    renderAuditDetail(full);
+  } catch (err) {
+    if (gen !== auditDetailGen) return;
+    renderAuditDetail(meta, false);
     auditNote(String(err.message || err), true);
   }
 }
@@ -1982,7 +2007,7 @@ $("a-out").addEventListener("click", (e) => {
   auditSelected = row.dataset.id;
   document.querySelectorAll(".audit-row.active").forEach((r) => r.classList.remove("active"));
   row.classList.add("active");
-  renderAuditDetail(auditByID.get(row.dataset.id));
+  loadAuditDetail(auditSelected);
 });
 
 $("a-out").addEventListener("keydown", (e) => {
@@ -1992,9 +2017,20 @@ $("a-out").addEventListener("keydown", (e) => {
   row.click();
 });
 
-$("a-detail").addEventListener("click", (e) => {
+$("a-detail").addEventListener("click", async (e) => {
   const copy = e.target.closest("button[data-copy-json]");
-  if (copy) copyToClipboard(JSON.stringify(auditByID.get(copy.dataset.copyJson), null, 2), copy);
+  if (!copy) return;
+  const id = copy.dataset.copyJson;
+  let rec = auditDetail && auditDetail.id === id ? auditDetail : null;
+  if (!rec) {
+    try {
+      rec = await api("/api/audit/record?id=" + encodeURIComponent(id));
+    } catch (err) {
+      auditNote(String(err.message || err), true);
+      return;
+    }
+  }
+  copyToClipboard(JSON.stringify(rec, null, 2), copy);
 });
 
 $("a-refresh").addEventListener("click", loadAudit);

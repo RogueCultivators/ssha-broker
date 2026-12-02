@@ -16,6 +16,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -24,6 +25,9 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrRecordNotFound reports that Get did not find the requested record.
+var ErrRecordNotFound = errors.New("audit record not found")
 
 // Record kinds.
 const (
@@ -469,7 +473,7 @@ func Get(path, id string) (*Record, error) {
 	if err := sc.Err(); err != nil {
 		return nil, err
 	}
-	return nil, fmt.Errorf("audit record %q not found", id)
+	return nil, fmt.Errorf("%w: %q", ErrRecordNotFound, id)
 }
 
 // Verify recomputes the hash chain and returns the number of verified records.

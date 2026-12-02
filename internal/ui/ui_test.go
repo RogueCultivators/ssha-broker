@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"ssha/internal/audit"
 	"ssha/internal/config"
 )
 
@@ -405,5 +407,62 @@ func TestParseSince(t *testing.T) {
 	}
 	if days := time.Since(got).Hours() / 24; days < 6.9 || days > 7.1 {
 		t.Errorf("7d resolved to %v days ago", days)
+	}
+}
+
+func TestAuditListOmitsOutputAndDetailReturnsIt(t *testing.T) {
+	s := testServer(t, editorConfig)
+	logger, err := audit.Open(s.broker().AuditPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	output := strings.Repeat("x", 4096)
+	rec := &audit.Record{
+		Type: audit.TypeExec, Host: "web-1", Command: "cat big",
+		Decision: audit.DecisionAllowed, Stdout: output,
+	}
+	if err := logger.Append(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := logger.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, body := do(t, s, "GET", "/api/audit?limit=1", "")
+	if code != 200 {
+		t.Fatalf("list: %d %s", code, body)
+	}
+	var list struct {
+		Records []audit.Record `json:"records"`
+	}
+	if err := json.Unmarshal([]byte(body), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Records) != 1 {
+		t.Fatalf("got %d records, want 1", len(list.Records))
+	}
+	if list.Records[0].Command != "cat big" {
+		t.Errorf("metadata is missing: %+v", list.Records[0])
+	}
+	if list.Records[0].Stdout != "" || list.Records[0].Stderr != "" {
+		t.Errorf("the list carries output: stdout=%d bytes stderr=%d bytes",
+			len(list.Records[0].Stdout), len(list.Records[0].Stderr))
+	}
+
+	code, body = do(t, s, "GET", "/api/audit/record?id="+url.QueryEscape(rec.ID), "")
+	if code != 200 {
+		t.Fatalf("detail: %d %s", code, body)
+	}
+	var full audit.Record
+	if err := json.Unmarshal([]byte(body), &full); err != nil {
+		t.Fatal(err)
+	}
+	if full.Stdout != output {
+		t.Errorf("detail stdout = %d bytes, want %d", len(full.Stdout), len(output))
+	}
+
+	code, _ = do(t, s, "GET", "/api/audit/record?id=does-not-exist", "")
+	if code != http.StatusNotFound {
+		t.Errorf("unknown id: status %d, want 404", code)
 	}
 }

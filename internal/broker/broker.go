@@ -769,26 +769,42 @@ func (b *Broker) AuditQuery(f audit.Filter, limit int) ([]audit.Record, error) {
 	out := make([]audit.Record, len(records))
 	copy(out, records)
 	for i := range out {
-		r := &out[i]
-		red := b.redactors[r.Host]
-		if red == nil {
-			continue
-		}
-		r.Command = red.apply(r.Command)
-		r.Path = red.apply(r.Path)
-		r.Reason = red.apply(r.Reason)
-		r.Stdout = red.apply(r.Stdout)
-		r.Stderr = red.apply(r.Stderr)
-		if r.Forward != nil {
-			// Scrub a copy so the raw query result stays intact.
-			fw := *r.Forward
-			fw.Listen = red.apply(fw.Listen)
-			fw.Destination = red.apply(fw.Destination)
-			fw.Peer = red.apply(fw.Peer)
-			r.Forward = &fw
-		}
+		b.redactAuditRecord(&out[i])
 	}
 	return out, nil
+}
+
+// AuditRecord returns one record by id, with the same caller-facing redaction
+// as AuditQuery. It lets a client show a list without carrying every record's
+// output, then fetch the one record it needs.
+func (b *Broker) AuditRecord(id string) (*audit.Record, error) {
+	r, err := audit.Get(b.auditor.Path(), id)
+	if err != nil || r == nil || b.reveal {
+		return r, err
+	}
+	b.redactAuditRecord(r)
+	return r, nil
+}
+
+// redactAuditRecord scrubs one caller-facing record in place.
+func (b *Broker) redactAuditRecord(r *audit.Record) {
+	red := b.redactors[r.Host]
+	if red == nil {
+		return
+	}
+	r.Command = red.apply(r.Command)
+	r.Path = red.apply(r.Path)
+	r.Reason = red.apply(r.Reason)
+	r.Stdout = red.apply(r.Stdout)
+	r.Stderr = red.apply(r.Stderr)
+	if r.Forward != nil {
+		// Scrub a copy so the raw query result stays intact.
+		fw := *r.Forward
+		fw.Listen = red.apply(fw.Listen)
+		fw.Destination = red.apply(fw.Destination)
+		fw.Peer = red.apply(fw.Peer)
+		r.Forward = &fw
+	}
 }
 
 // AuditVerify checks the hash chain of the audit log.

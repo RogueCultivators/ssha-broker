@@ -118,6 +118,7 @@ func (s *Server) routes() {
 	mux.Handle("/api/test", s.auth(http.HandlerFunc(s.handleTest)))
 	mux.Handle("/api/hostkey", s.auth(http.HandlerFunc(s.handleHostKey)))
 	mux.Handle("/api/audit", s.auth(http.HandlerFunc(s.handleAudit)))
+	mux.Handle("/api/audit/record", s.auth(http.HandlerFunc(s.handleAuditRecord)))
 	mux.Handle("/api/audit/summary", s.auth(http.HandlerFunc(s.handleAuditSummary)))
 	mux.Handle("/api/audit/verify", s.auth(http.HandlerFunc(s.handleAuditVerify)))
 	mux.Handle("/api/settings", s.auth(http.HandlerFunc(s.handleSettings)))
@@ -716,6 +717,13 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 	if records == nil {
 		records = []audit.Record{} // an empty log is [], not null
 	}
+	// The list is metadata only. A record can carry 64 KiB of stdout plus
+	// 64 KiB of stderr, and the page may show 5000 rows; the detail endpoint
+	// fetches the one record whose output is actually displayed.
+	for i := range records {
+		records[i].Stdout = ""
+		records[i].Stderr = ""
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"audit_log": s.broker().AuditPath(),
 		"records":   records,
@@ -725,6 +733,30 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		"maybe_more": len(records) == limit,
 		"limit":      limit,
 	})
+}
+
+// handleAuditRecord returns one full record, including its output, for the
+// detail pane.
+func (s *Server) handleAuditRecord(w http.ResponseWriter, r *http.Request) {
+	id := r.URL.Query().Get("id")
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, errors.New("missing id"))
+		return
+	}
+	rec, err := s.broker().AuditRecord(id)
+	if err != nil {
+		if errors.Is(err, audit.ErrRecordNotFound) {
+			writeErr(w, http.StatusNotFound, err)
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, err)
+		return
+	}
+	if rec == nil {
+		writeErr(w, http.StatusNotFound, audit.ErrRecordNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, rec)
 }
 
 // parseSince accepts what an operator would type into a filter: a window like
