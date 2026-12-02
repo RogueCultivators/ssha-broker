@@ -692,32 +692,41 @@ func (c *Client) sftpClient() (*sftp.Client, error) {
 
 // Upload writes content to remotePath, creating parent directories.
 func (c *Client) Upload(remotePath string, content []byte, mode os.FileMode) error {
+	_, err := c.UploadReader(remotePath, bytes.NewReader(content), mode)
+	return err
+}
+
+// UploadReader streams content to remotePath, creating parent directories, and
+// returns the number of bytes written. The call buffers at most a few SFTP
+// packets, so a large file does not have to fit in memory.
+func (c *Client) UploadReader(remotePath string, content io.Reader, mode os.FileMode) (int64, error) {
 	sc, err := c.sftpClient()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if dir := path.Dir(remotePath); dir != "" && dir != "." && dir != "/" {
 		if err := sc.MkdirAll(dir); err != nil {
-			return fmt.Errorf("create %s: %w", dir, err)
+			return 0, fmt.Errorf("create %s: %w", dir, err)
 		}
 	}
 	f, err := sc.OpenFile(remotePath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
-		return fmt.Errorf("open %s: %w", remotePath, err)
+		return 0, fmt.Errorf("open %s: %w", remotePath, err)
 	}
-	if _, err := f.Write(content); err != nil {
+	n, err := io.Copy(f, content)
+	if err != nil {
 		f.Close()
-		return fmt.Errorf("write %s: %w", remotePath, err)
+		return n, fmt.Errorf("write %s: %w", remotePath, err)
 	}
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("close %s: %w", remotePath, err)
+		return n, fmt.Errorf("close %s: %w", remotePath, err)
 	}
 	if mode != 0 {
 		if err := sc.Chmod(remotePath, mode); err != nil {
-			return fmt.Errorf("chmod %s: %w", remotePath, err)
+			return n, fmt.Errorf("chmod %s: %w", remotePath, err)
 		}
 	}
-	return nil
+	return n, nil
 }
 
 // Download reads at most maxBytes from remotePath. The second return value

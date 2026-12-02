@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -598,7 +599,11 @@ type UploadRequest struct {
 	Host       string
 	RemotePath string
 	Content    []byte
-	Mode       os.FileMode
+	// Reader, when non-nil, supplies the bytes instead of Content. It is read
+	// once, and a broken connection is not retried: the stream cannot be
+	// replayed.
+	Reader io.Reader
+	Mode   os.FileMode
 }
 
 // TransferResult is the outcome of an upload or download.
@@ -641,18 +646,24 @@ func (b *Broker) Upload(ctx context.Context, req UploadRequest) (*TransferResult
 		return nil, err
 	}
 	start := time.Now()
+	var written int64
 	client, err := b.pool.Get(ctx, target)
 	if err == nil {
-		err = client.Upload(req.RemotePath, req.Content, req.Mode)
-		if err != nil && sshx.IsConnError(err) {
-			b.pool.Invalidate(target.Name)
-			if c2, e2 := b.pool.Get(ctx, target); e2 == nil {
-				err = c2.Upload(req.RemotePath, req.Content, req.Mode)
+		if req.Reader != nil {
+			written, err = client.UploadReader(req.RemotePath, req.Reader, req.Mode)
+		} else {
+			written = int64(len(req.Content))
+			err = client.Upload(req.RemotePath, req.Content, req.Mode)
+			if err != nil && sshx.IsConnError(err) {
+				b.pool.Invalidate(target.Name)
+				if c2, e2 := b.pool.Get(ctx, target); e2 == nil {
+					err = c2.Upload(req.RemotePath, req.Content, req.Mode)
+				}
 			}
 		}
 	}
 	res.DurationMS = time.Since(start).Milliseconds()
-	res.Bytes = int64(len(req.Content))
+	res.Bytes = written
 
 	rec := &audit.Record{
 		Type:       audit.TypeUpload,

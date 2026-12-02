@@ -1113,9 +1113,18 @@ func (a *App) cmdUpload(args []string) int {
 	}
 	host, src, dst := pos[0], pos[1], pos[2]
 
-	content, err := readLocal(src)
-	if err != nil {
-		return a.fail(err)
+	// Open the source instead of reading it: a large file must not sit in
+	// memory for the whole transfer.
+	var body io.Reader
+	if src == "-" {
+		body = os.Stdin
+	} else {
+		f, err := os.Open(localPath(src))
+		if err != nil {
+			return a.fail(err)
+		}
+		defer f.Close()
+		body = f
 	}
 	var fm os.FileMode
 	if *mode != "" {
@@ -1135,7 +1144,7 @@ func (a *App) cmdUpload(args []string) int {
 	res, err := b.Upload(context.Background(), broker.UploadRequest{
 		Host:       host,
 		RemotePath: dst,
-		Content:    content,
+		Reader:     body,
 		Mode:       fm,
 	})
 	if res == nil {
@@ -1221,13 +1230,6 @@ func localPath(p string) string {
 		return p
 	}
 	return config.ExpandHome(p)
-}
-
-func readLocal(src string) ([]byte, error) {
-	if src == "-" {
-		return io.ReadAll(os.Stdin)
-	}
-	return os.ReadFile(localPath(src))
 }
 
 func parseOctalMode(s string) (os.FileMode, error) {
