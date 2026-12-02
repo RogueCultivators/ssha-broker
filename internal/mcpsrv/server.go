@@ -94,6 +94,18 @@ func RunHTTP(ctx context.Context, b *broker.Broker, name, version, addr string, 
 		return fmt.Errorf("refusing to serve %s without tokens: configure server.tokens or bind to 127.0.0.1", addr)
 	}
 
+	idle := b.Config().Server.SessionTimeout.D()
+	switch {
+	case idle < 0:
+		idle = 0 // explicitly disabled
+	case idle == 0:
+		idle = config.DefaultSessionTimeout
+	}
+	// A client that goes away without DELETE leaves its session behind; the
+	// timeout is what reclaims it. Sessions closed this way simply require a
+	// new initialize on the next request.
+	opts := &mcp.StreamableHTTPOptions{SessionTimeout: idle}
+
 	type route struct {
 		name    string
 		token   string
@@ -113,7 +125,7 @@ func RunHTTP(ctx context.Context, b *broker.Broker, name, version, addr string, 
 			scope = fmt.Sprintf("hosts=%v tags=%v", t.Hosts, t.Tags)
 		}
 		srv := New(be, name, version)
-		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, opts)
 		routes = append(routes, &route{name: t.Name, token: secret, handler: h})
 		slog.Info("mcp token registered", "token", t.Name, "scope", scope)
 	}
@@ -127,7 +139,7 @@ func RunHTTP(ctx context.Context, b *broker.Broker, name, version, addr string, 
 	if len(routes) == 0 {
 		// Anonymous mode, only reachable when bound to loopback.
 		srv := New(b, name, version)
-		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, opts)
 		mux.Handle("/mcp", h)
 	} else {
 		mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {

@@ -162,6 +162,24 @@ func TestLoadMinimal(t *testing.T) {
 	}
 }
 
+func TestLoadServerSessionTimeout(t *testing.T) {
+	cfg, err := Load(writeConfig(t, "version: 1\nserver:\n  session_timeout: 5m\n"+minimalHost))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Server.SessionTimeout.D(); got != 5*time.Minute {
+		t.Errorf("SessionTimeout = %v, want 5m", got)
+	}
+
+	cfg, err = Load(writeConfig(t, "version: 1\n"+minimalHost))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if got := cfg.Server.SessionTimeout.D(); got != 0 {
+		t.Errorf("default SessionTimeout = %v, want 0 so RunHTTP applies its default", got)
+	}
+}
+
 func TestLoadRejectsUnknownFields(t *testing.T) {
 	_, err := Load(writeConfig(t, "version: 1\nnonsense: true\n"+minimalHost))
 	if err == nil {

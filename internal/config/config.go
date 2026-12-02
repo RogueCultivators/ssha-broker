@@ -160,6 +160,10 @@ const (
 	DefaultMaxOutputBytes = 256 * 1024
 	// HardMaxOutputBytes is the absolute ceiling, regardless of config.
 	HardMaxOutputBytes = 8 * 1024 * 1024
+	// DefaultSessionTimeout closes an idle MCP HTTP session. Without it a
+	// client that disconnects without DELETE leaves its session in memory
+	// forever.
+	DefaultSessionTimeout = 30 * time.Minute
 )
 
 // WithDefaults fills unset numeric fields.
@@ -382,6 +386,9 @@ type ServerConfig struct {
 	// default; exposing it beyond localhost requires tokens.
 	HTTPAddr string  `yaml:"http_addr" json:"http_addr"`
 	Tokens   []Token `yaml:"tokens" json:"tokens"`
+	// SessionTimeout closes an idle MCP HTTP session after this duration.
+	// Zero uses DefaultSessionTimeout; a negative value disables expiry.
+	SessionTimeout Duration `yaml:"session_timeout,omitempty" json:"session_timeout,omitempty"`
 }
 
 // Config is the root document.

@@ -320,6 +320,7 @@ ssha 自己追加的排错提示（超时、sudo、引号问题）也会写进�
 ```yaml
 server:
   http_addr: 127.0.0.1:8765
+  session_timeout: 30m                # 空闲会话回收；负数表示不回收
   tokens:
     - name: ci
       value_env: SSHA_TOKEN_CI          # 值只从环境变量读
@@ -334,6 +335,8 @@ server:
   非 loopback 地址会直接拒绝启动**（防止裸奔）。
 - 每个 token 有独立的 broker 视图：`ssh_list_hosts` 看不到无权主机，`ssh_exec` 会被
   拒绝，`ssh_audit` 也只会返回它有权主机的记录。
+- `session_timeout`（默认 `30m`）回收空闲的 HTTP 会话；超时后客户端会收到
+  `404 session not found`，需要重新 `initialize`。负数关闭回收。
 - 想连“配置文件对 agent 不可读”也一起解决，用 §6.3 的专用用户部署方式。
 
 ---
